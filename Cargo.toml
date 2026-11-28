@@ -1,6 +1,6 @@
 [package]
 name = "dzvinky"
-version = "0.2.0"
+version = "0.3.3"
 edition = "2021"
 description = "Шкільні дзвінки: розклад, MP3, резервні копії"
 
@@ -13,9 +13,13 @@ rfd = "0.16"
 tray-icon = { version = "0.23", default-features = false }
 tempfile = "3"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+semver = "1"
+sha2 = "0.10"
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_System_Threading"] }
+windows = { version = "0.61", features = ["Foundation", "Media_Core", "Storage", "Storage_Streams", "Media_Playback", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3"
