@@ -1,4 +1,4 @@
-﻿//! Палітра Catppuccin (Latte для світлої теми, Mocha для темної) і збирання
+//! Палітра Catppuccin (Latte для світлої теми, Mocha для темної) і збирання
 //! `egui::Visuals`. Усі кольори інтерфейсу беруться звідси: `pal(ui)` повертає
 //! палітру поточної теми, тому її не треба тягнути параметром через функції UI.
 
@@ -119,7 +119,7 @@ pub fn apply(ctx: &egui::Context, pref: ThemePreference) {
     ctx.set_visuals_of(Theme::Dark, visuals(&MOCHA, true));
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.button_padding = egui::vec2(11.0, 6.0);
         style.spacing.slider_width = 96.0;
         // Смуга прокрутки виділяє місце, щоб не налазила на рамку картки.
         style.spacing.scroll = egui::style::ScrollStyle::solid();
@@ -153,6 +153,16 @@ fn visuals(p: &Palette, dark: bool) -> egui::Visuals {
     // Віджети. Рейка і ручка слайдера беруть `inactive.bg_fill` (surface1),
     // тому вона помітно темніша за фон рядка (mantle).
     let w = &mut v.widgets;
+
+    for style in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        style.corner_radius = egui::CornerRadius::same(7);
+    }
 
     w.noninteractive.bg_fill = p.base;
     w.noninteractive.weak_bg_fill = p.base;

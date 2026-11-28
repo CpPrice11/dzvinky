@@ -1,4 +1,4 @@
-﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! Шкільні дзвінки — нативний застосунок на Rust (eframe/egui).
 //!
@@ -14,8 +14,10 @@ mod autostart;
 mod bundle;
 mod calendar;
 mod controls;
+mod install;
 mod model;
 mod player;
+mod release_update;
 mod scheduler;
 mod storage;
 mod theme;
@@ -25,6 +27,63 @@ mod validation;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--apply-update") {
+        let ok = match args.as_slice() {
+            [_, directory, target, parent] => parent
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .is_some_and(|parent| {
+                    release_update::finish(directory.as_ref(), target.as_ref(), parent)
+                }),
+            _ => false,
+        };
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    if let [flag, directory] = args.as_slice() {
+        if flag == "--package-release" {
+            std::process::exit(if install::package(directory.as_ref()).is_ok() {
+                0
+            } else {
+                1
+            });
+        }
+    }
+    let installer_name = std::env::current_exe().ok().is_some_and(|path| {
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(install::INSTALLER_NAME))
+    });
+    if installer_name || args.first().is_some_and(|arg| arg == "--install") {
+        let result = install::install();
+        #[cfg(windows)]
+        {
+            use windows::core::{HSTRING, PCWSTR};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+            };
+            let title = HSTRING::from("Шкільні дзвінки");
+            let (message, icon) = match &result {
+                Ok(()) => (
+                    "Готово. Ярлик Dzvinky додано в меню «Пуск».".into(),
+                    MB_ICONINFORMATION,
+                ),
+                Err(error) => (
+                    format!("Не вдалося встановити програму: {error}"),
+                    MB_ICONERROR,
+                ),
+            };
+            let message = HSTRING::from(message);
+            unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(message.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    MB_OK | icon,
+                )
+            };
+        }
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     let start_in_tray = cfg!(windows) && std::env::args_os().skip(1).any(|arg| arg == "--tray");
     // Робимо паніки видимими у logs/bells.log, не змінюючи поведінку.
     std::panic::set_hook(Box::new(|info| {
@@ -57,8 +116,8 @@ fn main() -> eframe::Result {
     };
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1240.0, 740.0])
-        .with_min_inner_size([1040.0, 620.0])
+        .with_inner_size([960.0, 600.0])
+        .with_min_inner_size([480.0, 360.0])
         .with_maximized(!start_in_tray)
         .with_title("Шкільні дзвінки");
     if start_in_tray {

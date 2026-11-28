@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 pub const MAX_BACKUPS: usize = 60;
 pub const AUDIO_EXT: [&str; 6] = ["mp3", "wav", "ogg", "m4a", "aac", "flac"];
 
-const PLAY_PS1: &str = include_str!("../play.ps1");
-pub const PLAYER_SCRIPT: &str = "play-stage1.ps1";
 const DEFAULT_SOUND: &[u8] = include_bytes!("../assets/dzvinok.wav");
 
 #[derive(Clone, Debug)]
@@ -47,12 +45,6 @@ impl Storage {
         let _ = fs::create_dir_all(&storage.dir_data);
         let _ = fs::create_dir_all(&storage.dir_backups);
         let _ = fs::create_dir_all(&storage.dir_logs);
-
-        // Скрипт відтворення завжди поруч із застосунком.
-        let script = storage.base.join(PLAYER_SCRIPT);
-        if !script.exists() {
-            let _ = fs::write(&script, PLAY_PS1);
-        }
 
         // Демонстраційний дзвін, щоб було що перевірити одразу.
         let default_sound = storage.dir_sounds.join("dzvinok.wav");

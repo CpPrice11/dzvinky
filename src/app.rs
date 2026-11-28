@@ -197,7 +197,7 @@ pub struct DzvinokApp {
     calendar: CalendarEditor,
     controls: Option<Controls>,
     settings_open: bool,
-    startup_in_tray: bool,
+    startup_in_tray: Option<bool>,
     autostart_enabled: Option<bool>,
     autostart_error: Option<String>,
     bundle_preview: Option<PreparedBundle>,
@@ -247,7 +247,7 @@ impl DzvinokApp {
             calendar: CalendarEditor::new(Local::now().date_naive()),
             controls: None,
             settings_open: false,
-            startup_in_tray,
+            startup_in_tray: Some(startup_in_tray),
             autostart_enabled: None,
             autostart_error: None,
             bundle_preview: None,
@@ -552,12 +552,12 @@ impl DzvinokApp {
 
     fn control_bar(&mut self, ui: &mut egui::Ui, now: DateTime<Local>) {
         let p = pal(ui);
-        if ui.button("Подати дзвінок зараз").clicked() {
+        if ui.add(egui::Button::new(RichText::new("Подати дзвінок").strong().color(p.on_accent)).fill(p.blue)).clicked() {
             let preferred = self.cfg.bells_for_mode(self.cfg.mode_at(now.date_naive()))
                 .iter().find(|bell| bell.enabled && !bell.sound.is_empty()).map(|bell| bell.sound.as_str());
             self.controls = Some(Controls::ring(&self.sounds, preferred));
         }
-        if ui.button("Зупинити звук").clicked() {
+        if ui.add_enabled(self.scheduler.active() > 0, egui::Button::new("Зупинити звук")).clicked() {
             self.scheduler.stop();
         }
         let paused_until = self.cfg.paused_until(now);
@@ -591,17 +591,12 @@ impl DzvinokApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui, now: &DateTime<Local>) {
         let p = pal(ui);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Шкільні дзвінки").size(18.0).strong());
-                ui.label(
-                    RichText::new("Розклад, звуки та резервні копії")
-                        .size(11.0)
-                        .color(p.subtext0),
-                );
-            });
+        let compact = ui.available_width() < 680.0;
+        let title = |ui: &mut egui::Ui| {
+            ui.label(RichText::new("Шкільні дзвінки").size(21.0).strong());
+        };
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let controls = |ui: &mut egui::Ui| {
                 if ui.button("Налаштування").clicked() {
                     self.settings_open = true;
                     self.autostart_error = None;
@@ -620,12 +615,15 @@ impl DzvinokApp {
                         self.cfg.settings.enabled = enabled;
                         self.mark_dirty();
                     }
-                    let label = if enabled {
-                        "Дзвінки увімкнені"
+                    let (label, color) = if !enabled {
+                        ("Дзвінки вимкнені", p.red)
+                    } else if self.cfg.paused_until(*now).is_some() {
+                        ("Дзвінки на паузі", p.warn_text)
+                    } else if self.cfg.next_bell(*now).is_none() {
+                        ("Немає активних дзвінків", p.warn_text)
                     } else {
-                        "Дзвінки вимкнені"
+                        ("Дзвінки за розкладом", p.ok_text)
                     };
-                    let color = if enabled { p.ok_text } else { p.red };
                     ui.label(RichText::new(label).size(12.0).color(color));
                 });
 
@@ -633,35 +631,28 @@ impl DzvinokApp {
                     ui.label(RichText::new("♪ грає").size(12.0).color(p.blue));
                 }
 
-                ui.add_space(18.0);
-                ui.vertical(|ui| {
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new(now.format("%H:%M:%S").to_string())
-                                    .size(26.0)
-                                    .strong()
-                                    .monospace(),
-                            );
-                        },
-                    );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(RichText::new(model::date_uk(now)).size(11.0).color(p.subtext0));
-                        },
-                    );
-                });
+                ui.label(RichText::new(now.format("%H:%M:%S").to_string()).size(19.0).strong().monospace());
+                if !compact {
+                    ui.label(RichText::new(model::date_uk(now)).size(12.0).color(p.subtext0));
+                }
+        };
+        if compact {
+            ui.vertical(|ui| {
+                title(ui);
+                ui.horizontal_wrapped(controls);
             });
-        });
+        } else {
+            ui.horizontal(|ui| {
+                title(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
+            });
+        }
     }
 
     fn main_panel(&mut self, ui: &mut egui::Ui, now: &DateTime<Local>) {
         match self.active_tab {
             0 => {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Редагування розкладу");
                     ui.selectable_value(&mut self.edit_short, false, DayMode::Regular.label());
                     ui.selectable_value(&mut self.edit_short, true, DayMode::Short.label());
                     if self.edit_short && self.cfg.short_bells.is_empty() && !self.cfg.bells.is_empty()
@@ -679,6 +670,7 @@ impl DzvinokApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.sounds_card(ui));
             }
+            3 => self.overview_panel(ui, now),
             _ => {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -701,6 +693,19 @@ impl DzvinokApp {
         }
     }
 
+    fn overview_panel(&mut self, ui: &mut egui::Ui, now: &DateTime<Local>) {
+        egui::ScrollArea::vertical()
+            .id_salt("overview_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.next_card(ui, now);
+                ui.add_space(12.0);
+                self.backups_card(ui);
+                ui.add_space(12.0);
+                self.log_card(ui);
+            });
+    }
+
     fn schedule_card(&mut self, ui: &mut egui::Ui) {
         let panel_h = ui.available_height();
         let p = pal(ui);
@@ -713,17 +718,19 @@ impl DzvinokApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                let inner_h = (panel_h - 32.0).max(320.0);
+                let inner_h = (panel_h - 32.0).max(120.0);
+                let groups = self.pair_groups();
+                let active_groups = groups.iter().filter(|group| {
+                    group.iter().any(|&i| self.editable_bells()[i].enabled && self.editable_bells()[i].minutes().is_some())
+                }).count();
 
                 // Шапка.
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Розклад дзвінків").size(16.0).strong());
-                        ui.label(
-                            RichText::new("Кожен рядок — пара: початок і кінець уроку")
-                                .size(11.5)
-                                .color(p.subtext0),
-                        );
+                        ui.label(RichText::new("Розклад дзвінків").size(19.0).strong());
+                        if !groups.is_empty() {
+                            ui.label(RichText::new(format!("Активні записи · {active_groups} з {}", groups.len())).size(12.0).color(p.subtext0));
+                        }
                     });
 
                     ui.with_layout(
@@ -742,7 +749,7 @@ impl DzvinokApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("+ Додати пару").strong().color(p.on_accent),
+                                        RichText::new("+ Додати урок").strong().color(p.on_accent),
                                     )
                                     .fill(p.blue),
                                 )
@@ -754,16 +761,26 @@ impl DzvinokApp {
                     );
                 });
 
-                let header_h = ui.min_rect().height();
                 ui.add_space(10.0);
 
-                let show_empty = self.editable_bells().is_empty();
-                let show_none = !show_empty && !self.editable_bells().iter().any(|bell| bell.enabled && bell.minutes().is_some());
-                let note_h = if show_empty || show_none { 24.0 } else { 0.0 };
+                if groups.is_empty() {
+                    ui.label(RichText::new("Додай перший урок, щоб налаштувати час дзвінків.").color(p.subtext0));
+                    return;
+                }
+                if active_groups == 0 {
+                    egui::Frame::NONE
+                        .fill(p.mantle)
+                        .stroke(egui::Stroke::new(1.0_f32, p.surface0))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Увімкни перемикач біля уроку, щоб дзвінки лунали за розкладом.").color(p.warn_text));
+                        });
+                    ui.add_space(8.0);
+                }
 
-                let list_h = (inner_h - header_h - 18.0 - note_h).max(160.0);
+                let list_h = (inner_h - ui.min_rect().height() - 8.0).max(60.0);
 
-                let groups = self.pair_groups();
                 let warnings = crate::validation::schedule_warnings(self.editable_bells(), |name| {
                     self.storage.sound_path(name).is_some()
                 });
@@ -771,7 +788,7 @@ impl DzvinokApp {
                 egui::ScrollArea::vertical()
                     .id_salt("schedule_list")
                     .max_height(list_h)
-                    .auto_shrink([false, false])
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let mut changed = false;
 
@@ -826,9 +843,9 @@ impl DzvinokApp {
 
                                     let en_state = self.editable_bells()[rep].enabled;
                                     let muted = !en_state;
-                                    let label_color = if muted { p.overlay0 } else { p.subtext0 };
-                                    let time_color_start = if muted { p.overlay0 } else { p.ok_text };
-                                    let time_color_end = if muted { p.overlay0 } else { p.warn_text };
+                                    let label_color = p.subtext0;
+                                    let time_color_start = if muted { p.subtext0 } else { p.ok_text };
+                                    let time_color_end = if muted { p.subtext0 } else { p.warn_text };
 
                                     let is_legacy = g.len() == 1;
                                     let legacy_kind = if is_legacy {
@@ -838,7 +855,7 @@ impl DzvinokApp {
                                     };
 
                                     // Рядок 1: часи + назва + дії.
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
 
                                         if is_legacy {
@@ -899,9 +916,9 @@ impl DzvinokApp {
                                             }
                                         }
 
-                                        // Назва (спільна) — займає вільний простір.
+                                        // Назва має лишати місце для перемикача та дій.
                                         let label_target = start_idx.or(end_idx).unwrap_or(rep);
-                                        let name_w = (ui.available_width() - 130.0).max(80.0);
+                                        let name_w = (list_w - 355.0).clamp(96.0, 340.0);
                                         if ui
                                             .add_sized(
                                                 [name_w, 22.0],
@@ -955,7 +972,7 @@ impl DzvinokApp {
                                     });
 
                                     // Рядок 2: звук + гучність + дні.
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
                                         let sounds: Vec<String> = self.sounds.iter().map(|s| s.name.clone()).collect();
                                         let before = self.editable_bells()[rep].sound.clone();
@@ -1087,23 +1104,6 @@ impl DzvinokApp {
                         }
                     });
 
-                if show_empty {
-                    ui.label(
-                        RichText::new("Розклад порожній — натисніть «+ Додати пару».")
-                            .size(12.0)
-                            .color(p.subtext0),
-                    );
-                } else if show_none {
-                    ui.label(
-                        RichText::new(
-                            "Жоден дзвінок не увімкнений — зараз нічого не лунатиме.",
-                        )
-                        .size(11.5)
-                        .color(p.yellow),
-                    );
-                }
-
-                ui.set_min_height(inner_h);
             });
     }
 
@@ -1242,124 +1242,48 @@ impl DzvinokApp {
 
     fn next_card(&mut self, ui: &mut egui::Ui, now: &DateTime<Local>) {
         let p = pal(ui);
-        let soft = p.on_accent.gamma_multiply(0.8);
+        let active_mode = self.cfg.mode_at(now.date_naive());
+        let next = self.cfg.next_bell(*now);
+
         egui::Frame::NONE
-            .fill(p.blue)
+            .fill(p.base)
+            .stroke(egui::Stroke::new(1.0_f32, if next.is_some() { p.blue } else { p.surface0 }))
             .inner_margin(egui::Margin::same(16))
             .corner_radius(egui::CornerRadius::same(14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let active_mode = self.cfg.mode_at(now.date_naive());
-                ui.label(
-                    RichText::new(format!("Сьогодні · {}", active_mode.label()))
-                        .size(11.5)
-                        .strong()
-                        .color(p.on_accent),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("НАСТУПНИЙ ДЗВІНОК")
-                        .size(9.5)
-                        .strong()
-                        .color(soft),
-                );
+                ui.label(RichText::new("Наступний дзвінок").size(15.0).strong());
+                ui.label(RichText::new(format!("Сьогодні · {}", active_mode.label())).size(12.0).color(p.subtext0));
                 ui.add_space(4.0);
 
-                match self.cfg.next_bell(*now) {
-                    Some((bell, at)) => {
-                        ui.label(
-                            RichText::new(&bell.time)
-                                .size(34.0)
-                                .strong()
-                                .color(p.on_accent),
-                        );
-                        let fallback_title = bell.label.trim().is_empty();
-                        let title = if fallback_title {
-                            match bell.kind.as_str() {
-                                "start" => "Початок уроку".to_string(),
-                                "end" => "Кінець уроку".to_string(),
-                                _ => "Дзвінок".to_string(),
-                            }
-                        } else {
-                            bell.label.clone()
-                        };
-                        ui.label(RichText::new(title).size(13.0).color(p.on_accent));
-                        if !bell.kind.is_empty() && !fallback_title {
-                            let (txt, col) = match bell.kind.as_str() {
-                                "start" => ("Початок", p.green),
-                                "end" => ("Кінець", p.peach),
-                                _ => ("", p.on_accent),
-                            };
-                            if !txt.is_empty() {
-                                // Заливка бейджа (green/peach) світла в обох темах,
-                                // тому текст має бути темним завжди; on_accent у Latte
-                                // світлий і дає поганий контраст (≈2.2:1).
-                                let badge_text = Color32::from_rgb(0x11, 0x11, 0x1b);
-                                egui::Frame::NONE
-                                    .fill(col)
-                                    .corner_radius(egui::CornerRadius::same(6))
-                                    .inner_margin(egui::Margin::symmetric(7, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(txt)
-                                                .size(10.5)
-                                                .strong()
-                                                .color(badge_text),
-                                        );
-                                    });
-                            }
-                        }
-
-                        let seconds = (at - *now).num_seconds().max(0);
-                        let when = if at.date_naive() == now.date_naive() {
-                            "сьогодні".to_string()
-                        } else {
-                            format!("{} {}", model::WEEKDAYS_FULL[at.weekday().num_days_from_monday() as usize], at.format("%d.%m.%Y"))
-                        };
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!("{when} · через {}", human_diff(seconds)))
-                                .size(11.5)
-                                .color(soft),
-                        );
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new("—")
-                                .size(34.0)
-                                .strong()
-                                .color(p.on_accent),
-                        );
-                        if active_mode == DayMode::Silent && self.cfg.settings.enabled {
-                            ui.label(RichText::new("На сьогодні заплановано день без дзвінків.").size(12.0).color(p.on_accent));
-                        } else if self.cfg.settings.enabled {
-                            ui.label(
-                                RichText::new("Немає активних дзвінків")
-                                    .size(13.0)
-                                    .color(p.on_accent),
-                            );
-                            ui.label(
-                                RichText::new("Додайте дзвінок або увімкніть наявні")
-                                    .size(11.5)
-                                    .color(soft),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("Дзвінки вимкнено")
-                                    .size(13.0)
-                                    .color(p.on_accent),
-                            );
-                            ui.label(
-                                RichText::new("Увімкніть перемикач «Дзвінки» у шапці")
-                                    .size(11.5)
-                                    .color(soft),
-                            );
-                        }
-                    }
+                if let Some((bell, at)) = next {
+                    let kind = match bell.kind.as_str() {
+                        "start" => "Початок уроку",
+                        "end" => "Кінець уроку",
+                        _ => "Дзвінок",
+                    };
+                    ui.label(RichText::new(&bell.time).size(31.0).strong().monospace().color(p.blue));
+                    let label = if bell.label.trim().is_empty() { kind.into() } else { format!("{} · {kind}", bell.label) };
+                    ui.label(RichText::new(label).size(13.0));
+                    let when = if at.date_naive() == now.date_naive() {
+                        "Сьогодні".to_owned()
+                    } else {
+                        format!("{} {}", model::WEEKDAYS_FULL[at.weekday().num_days_from_monday() as usize], at.format("%d.%m.%Y"))
+                    };
+                    let seconds = (at - *now).num_seconds().max(0);
+                    ui.label(RichText::new(format!("{when} · через {}", human_diff(seconds))).size(12.0).color(p.subtext0));
+                } else {
+                    let message = if !self.cfg.settings.enabled {
+                        "Дзвінки вимкнено"
+                    } else if active_mode == DayMode::Silent {
+                        "Сьогодні день без дзвінків"
+                    } else {
+                        "Немає активних дзвінків"
+                    };
+                    ui.label(RichText::new(message).size(13.0).color(p.warn_text));
                 }
             });
     }
-
     fn backups_card(&mut self, ui: &mut egui::Ui) {
         let mut create = false;
         let mut export = false;
@@ -1378,29 +1302,28 @@ impl DzvinokApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Резервні копії").size(15.0).strong());
-                ui.label(
-                    RichText::new("Автоматично у папці backups/")
-                        .size(11.0)
-                        .color(p.subtext0),
-                );
                 ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
-                    if ui.button("Створити копію").clicked() {
-                        create = true;
-                    }
-                    if ui.button("↓ Експорт").clicked() {
+                if ui.button("Створити копію").clicked() {
+                    create = true;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Розклад · JSON").size(12.0).color(p.subtext0));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Експорт").clicked() {
                         export = true;
                     }
-                    if ui.button("↑ Імпорт").clicked() {
+                    if ui.button("Імпорт").clicked() {
                         import = true;
                     }
                 });
+                ui.add_space(6.0);
+                ui.label(RichText::new("Розклад і звуки · ZIP").size(12.0).color(p.subtext0));
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Зберегти ZIP зі звуками").clicked() {
+                    if ui.button("Зберегти").clicked() {
                         export_bundle = true;
                     }
-                    if ui.button("Відкрити ZIP").clicked() {
+                    if ui.button("Відкрити").clicked() {
                         import_bundle = true;
                     }
                 });
@@ -1420,7 +1343,7 @@ impl DzvinokApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for backup in &self.backups {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(&backup.label).size(12.0).strong());
                                     let subtitle = if backup.label == backup.name {
@@ -1795,8 +1718,8 @@ impl DzvinokApp {
 
 impl eframe::App for DzvinokApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if std::mem::take(&mut self.startup_in_tray) {
-            if self.tray_icon.is_some() {
+        if let Some(start_in_tray) = self.startup_in_tray.take() {
+            if start_in_tray && self.tray_icon.is_some() {
                 self.hide_window(ctx);
             } else {
                 self.show_window(ctx);
@@ -1876,6 +1799,11 @@ impl eframe::App for DzvinokApp {
         self.autosave();
         self.updates.tick();
 
+        let compact = ctx.content_rect().width() < 1000.0;
+        if !compact && self.active_tab == 3 {
+            self.active_tab = 0;
+        }
+
         egui::TopBottomPanel::top("top")
             .frame(
                 egui::Frame::NONE
@@ -1894,7 +1822,10 @@ impl eframe::App for DzvinokApp {
             .show(ctx, |ui| {
                 let p = pal(ui);
                 ui.horizontal_wrapped(|ui| {
-                    for (i, name) in [(0, "Розклад"), (1, "Звуки"), (2, "Календар")].iter() {
+                    for (i, name) in [(0, "Розклад"), (1, "Звуки"), (2, "Календар"), (3, "Огляд")].iter() {
+                        if *i == 3 && !compact {
+                            continue;
+                        }
                         let selected = self.active_tab == *i;
                         // `.strong()` інакше бере `strong_text_color` (text) і на синій
                         // заливці виходить нечитабельним — тому колір задаємо явно.
@@ -1909,31 +1840,22 @@ impl eframe::App for DzvinokApp {
                 });
             });
 
-        egui::SidePanel::right("side")
-            .exact_width(330.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(p.mantle)
-                    .inner_margin(egui::Margin {
-                left: 12,
-                right: 12,
-                top: 16,
-                bottom: 24,
-            }),
-            )
-            .show(ctx, |ui| {
-                self.next_card(ui, &now);
-                ui.add_space(12.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("side_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.backups_card(ui);
-                        ui.add_space(12.0);
-                        self.log_card(ui);
-                    });
-            });
+        if !compact {
+            egui::SidePanel::right("side")
+                .exact_width(330.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(p.mantle)
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 12,
+                            top: 16,
+                            bottom: 24,
+                        }),
+                )
+                .show(ctx, |ui| self.overview_panel(ui, &now));
+        }
 
         egui::CentralPanel::default()
             .frame(
@@ -1989,15 +1911,10 @@ impl eframe::App for DzvinokApp {
                             self.cfg.settings.enabled = enabled;
                             self.mark_dirty();
                         }
-                        let label = if enabled {
-                            "Дзвінки увімкнені"
-                        } else {
-                            "Дзвінки вимкнені"
-                        };
-                        let color = if enabled { p.ok_text } else { p.red };
+                        let label = "Дозволити дзвінки за розкладом";
+                        let color = p.text;
                         ui.label(RichText::new(label).size(12.0).color(color));
                     });
-                    ui.label(RichText::new("Вимкніть на канікулах або вихідних.").size(11.0).color(p.subtext0));
                     if let Some(mut enabled) = self.autostart_enabled {
                         if ui.checkbox(&mut enabled, "Запускати з Windows у треї").changed() {
                             match autostart::set(enabled) {
@@ -2078,13 +1995,8 @@ fn base_dir() -> PathBuf {
 }
 
 fn project_data_dir(exe_dir: &Path) -> PathBuf {
-    let project = match exe_dir.parent() {
-        Some(target) if exe_dir.ends_with("release") && target.ends_with("target") => {
-            target.parent().unwrap_or(exe_dir)
-        }
-        _ => exe_dir,
-    };
-    if !project.join("Cargo.toml").is_file() || !project.join("start.bat").is_file() {
+    let project = project_root(exe_dir);
+    if !is_project_root(project) {
         return exe_dir.to_path_buf();
     }
 
@@ -2095,6 +2007,20 @@ fn project_data_dir(exe_dir: &Path) -> PathBuf {
         return release;
     }
     project.to_path_buf()
+}
+
+pub(crate) fn project_root(exe_dir: &Path) -> &Path {
+    match exe_dir.parent() {
+        Some(target) if exe_dir.ends_with("release") && target.ends_with("target") => {
+            target.parent().unwrap_or(exe_dir)
+        }
+        _ => exe_dir,
+    }
+}
+
+pub(crate) fn is_project_root(root: &Path) -> bool {
+    root.join("Cargo.toml").is_file()
+        && (root.join("src/main.rs").is_file() || root.join("start.bat").is_file())
 }
 
 #[test]
@@ -2165,33 +2091,65 @@ fn install_fonts(ctx: &egui::Context) {
     }
 }
 
-/// Win32-частина показу вікна без `ctx`: можна викликати з потоку обробника трею.
+/// Select the pointer's display before asking Windows to maximize the window.
 #[cfg(windows)]
 fn show_window_win32() {
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        UI::WindowsAndMessaging::{
+            GetCursorPos, GetWindowLongW, IsZoomed, SetForegroundWindow, SetWindowLongW,
+            ShowWindow, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+            SW_MAXIMIZE, SW_RESTORE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        },
+    };
     unsafe {
         let title: Vec<u16> = "Шкільні дзвінки\0".encode_utf16().collect();
-        let hwnd = windows_find_window(&title);
-        if hwnd != 0 {
-            const GWL_EXSTYLE: i32 = -20;
-            const WS_EX_TOOLWINDOW: u32 = 0x00000080;
-            const WS_EX_APPWINDOW: u32 = 0x00040000;
-            const SWP_NOZORDER: u32 = 0x0004;
-            const SWP_FRAMECHANGED: u32 = 0x0020;
-            #[link(name = "user32")]
-            extern "system" {
-                fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
-                fn SetWindowLongW(hwnd: isize, index: i32, value: i32) -> i32;
-            }
-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let new_ex = (ex & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW;
-            SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
-            windows_show_window(hwnd, 9); // SW_RESTORE
-            windows_set_window_pos(hwnd, 100, 100, 1240, 740, SWP_NOZORDER | SWP_FRAMECHANGED);
-            windows_set_foreground(hwnd);
+        let handle = windows_find_window(&title);
+        if handle == 0 {
+            return;
         }
+        let hwnd = HWND(handle as *mut _);
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let hidden_in_tray = style & WS_EX_TOOLWINDOW.0 != 0;
+        let style = (style & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, style as i32);
+        let current = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut cursor = POINT::default();
+        let target = if GetCursorPos(&mut cursor).is_ok() {
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        } else {
+            current
+        };
+        if hidden_in_tray || current != target || !IsZoomed(hwnd).as_bool() {
+            let mut monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(target, &mut monitor).as_bool() {
+                let work = monitor.rcWork;
+                let [x, y, width, height] = normal_window_bounds([work.left, work.top, work.right, work.bottom]);
+                // Give Windows an unmaximized rectangle on the target monitor first.
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                windows_set_window_pos(handle, x, y, width, height, (SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED).0);
+            }
+        }
+        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 
+#[cfg(any(windows, test))]
+fn normal_window_bounds([left, top, right, bottom]: [i32; 4]) -> [i32; 4] {
+    let work_width = (right - left).max(1);
+    let work_height = (bottom - top).max(1);
+    let width = (work_width * 4 / 5).max(1);
+    let height = (work_height * 4 / 5).max(1);
+    [left + (work_width - width) / 2, top + (work_height - height) / 2, width, height]
+}
+
+#[test]
+fn window_restore_bounds_follow_the_selected_display_work_area() {
+    assert_eq!(normal_window_bounds([-1600, -100, 0, 760]), [-1440, -14, 1280, 688]);
+    assert_eq!(normal_window_bounds([1920, 40, 2720, 640]), [2000, 100, 640, 480]);
+}
 #[cfg(windows)]
 unsafe fn windows_find_window(title: &[u16]) -> isize {
     #[link(name = "user32")]
@@ -2199,26 +2157,6 @@ unsafe fn windows_find_window(title: &[u16]) -> isize {
         fn FindWindowW(class: *const u16, title: *const u16) -> isize;
     }
     FindWindowW(std::ptr::null(), title.as_ptr())
-}
-
-#[cfg(windows)]
-unsafe fn windows_show_window(hwnd: isize, cmd: i32) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-    }
-    ShowWindow(hwnd, cmd);
-}
-
-#[cfg(windows)]
-unsafe fn windows_set_foreground(hwnd: isize) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetForegroundWindow(hwnd: isize) -> i32;
-        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-    }
-    ShowWindow(hwnd, 9);
-    SetForegroundWindow(hwnd);
 }
 
 #[cfg(windows)]

@@ -119,7 +119,7 @@ fn run(
             ok: !matches!(outcome, Outcome::Error),
         });
     };
-    let mut player = Player::new(storage.base.clone());
+    let mut player = Player::new();
     let mut checked_at = None;
     let mut handled = BTreeSet::new();
     let mut previous_minute = None;
