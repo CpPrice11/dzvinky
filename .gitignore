@@ -1,0 +1,11 @@
+/target/
+/data/
+/sounds/
+/backups/
+/logs/
+/updates/
+/dist/
+/dzvinky.exe
+*.pdb
+*.updating
+*.previous
