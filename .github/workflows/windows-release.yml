@@ -22,47 +22,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test and build for Windows x64
-        shell: pwsh
+      - name: Test and package for Windows x64
+        shell: bash
+        id: package
         run: |
           rustup update stable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable test --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-updater.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --release --locked --target x86_64-pc-windows-msvc
-          exit $LASTEXITCODE
-      - name: Prepare release files
-        id: package
-        shell: pwsh
-        run: |
-          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
-          if (-not $version) { throw 'Unable to read the app version' }
-          $tag = "v$version"
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
-              throw "Expected release tag $tag"
-          }
-          $binary = 'target/x86_64-pc-windows-msvc/release/dzvinky.exe'
-          New-Item -ItemType Directory -Path 'dist/update/target/release' -Force | Out-Null
-          Copy-Item -LiteralPath $binary -Destination 'dist/dzvinky-windows-x64.exe'
-          Copy-Item -LiteralPath $binary -Destination 'dist/update/dzvinky.exe'
-          Copy-Item -LiteralPath $binary -Destination 'dist/update/target/release/dzvinky.exe'
-          Copy-Item -LiteralPath 'Install-Dzvinky.cmd','Install-Dzvinky.ps1','README.md' -Destination 'dist/update'
-          Compress-Archive -Path 'dist/update/*' -DestinationPath 'dist/dzvinky-windows-x64.zip'
-          "tag=$tag" >> $env:GITHUB_OUTPUT
+          cargo +stable test --locked --target x86_64-pc-windows-msvc
+          cargo +stable run --release --locked --target x86_64-pc-windows-msvc -- --package-release dist
+          read -r tag < dist/tag.txt
+          if [[ "$GITHUB_REF_TYPE" == 'tag' && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Expected release tag $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.package.outputs.tag }}
-        shell: pwsh
+        shell: bash
         run: |
-          $existing = gh release view $env:RELEASE_TAG --json assets,isDraft 2>$null
-          if ($LASTEXITCODE -eq 0) {
-              $release = $existing | ConvertFrom-Json
-              $names = $release.assets.name
-              if (-not $release.isDraft -and 'dzvinky-windows-x64.exe' -in $names -and 'dzvinky-windows-x64.zip' -in $names) { exit 0 }
-              throw 'Release already exists as a draft or with missing assets. Inspect it before retrying.'
-          }
-          gh release create $env:RELEASE_TAG 'dist/dzvinky-windows-x64.exe' 'dist/dzvinky-windows-x64.zip' --target $env:GITHUB_SHA --title "Шкільні дзвінки $env:RELEASE_TAG" --generate-notes
-          exit $LASTEXITCODE
+          if published="$(gh release view "$RELEASE_TAG" --json assets,isDraft --jq '(.isDraft | not) and ([.assets[].name] | contains(["dzvinky-windows-x64.exe", "dzvinky-windows-x64.zip"]))' 2>/dev/null)"; then
+            if [[ "$published" == 'true' ]]; then exit 0; fi
+            echo 'Release already exists as a draft or with missing assets.' >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/dzvinky-windows-x64.exe dist/dzvinky-windows-x64.zip \
+            --target "$GITHUB_SHA" --title "Шкільні дзвінки $RELEASE_TAG" --generate-notes
