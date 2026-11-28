@@ -1,6 +1,6 @@
 [package]
 name = "dzvinky"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "Шкільні дзвінки: розклад, MP3, резервні копії"
 
