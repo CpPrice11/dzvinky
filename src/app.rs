@@ -40,10 +40,11 @@ pub(crate) fn log_file_line(message: &str) {
 
 /// Власний тумблер увімкнення дзвінка (≈34×18).
 fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, tooltip: &str) -> bool {
-    let (rect, response) =
+    let (rect, mut response) =
         ui.allocate_exact_size(egui::vec2(34.0, 18.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
+        response.mark_changed();
     }
     if ui.is_rect_visible(rect) {
         let p = pal(ui);
@@ -66,6 +67,42 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, tooltip: &str) -> bool {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, "Дзвінок")
     });
     response.on_hover_text(tooltip).changed()
+}
+
+#[test]
+fn toggle_switch_reports_the_changed_value_in_both_directions() {
+    let ctx = egui::Context::default();
+    let pointer = egui::pos2(24.0, 17.0);
+    let mut enabled = false;
+
+    let mut frame = |events| {
+        let mut changed = false;
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    changed = toggle_switch(ui, &mut enabled, "Дзвінок");
+                });
+            },
+        );
+        (changed, enabled)
+    };
+    let button = |pressed| egui::Event::PointerButton {
+        pos: pointer,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    assert_eq!(frame(vec![egui::Event::PointerMoved(pointer)]), (false, false));
+    assert_eq!(frame(vec![button(true)]), (false, false));
+    assert_eq!(frame(vec![button(false)]), (true, true));
+    assert_eq!(frame(vec![]), (false, true));
+    assert_eq!(frame(vec![button(true)]), (false, true));
+    assert_eq!(frame(vec![button(false)]), (true, false));
 }
 
 /// Однакова кнопка-іконка (▶, ×) з hover-станом.
